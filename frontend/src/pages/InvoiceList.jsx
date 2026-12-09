@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import api, { errMsg } from "../api";
+import api, { errMsg, blobErrMsg } from "../api";
+import { useAuth } from "../auth";
 import StatusBadge from "../components/StatusBadge";
 import { ACTIVE_STATUSES, fmtDateTime, fmtMoney } from "../utils";
 
@@ -26,6 +27,19 @@ export default function InvoiceList() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
+  // ---- export (reviewer/admin) ----
+  const { can } = useAuth();
+  const canExport = can("review");
+  const [selected, setSelected] = useState(new Set());
+  const [fmt, setFmt] = useState("csv");
+  const [markExported, setMarkExported] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const exportable = (i) => ["approved", "exported"].includes(i.status);
+  const selectable = data.items.filter(exportable);
+  const allSelected = selectable.length > 0 && selectable.every((i) => selected.has(i.id));
+  const toggle = (id) => setSelected((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(selectable.map((i) => i.id)));
+
   // debounce search box
   useEffect(() => {
     const t = setTimeout(() => { setQ(search); setPage(0); }, 300);
@@ -48,7 +62,28 @@ export default function InvoiceList() {
     }
   }, [status, q, page]);
 
-  useEffect(() => { setLoading(true); load(); }, [load]);
+  useEffect(() => { setLoading(true); setSelected(new Set()); load(); }, [load]);
+
+  async function doExport() {
+    setExporting(true);
+    setError("");
+    try {
+      const body = { format: fmt, mark_exported: markExported };
+      if (selected.size) body.invoice_ids = [...selected];
+      const r = await api.post("/export", body, { responseType: "blob" });
+      const name = /filename="?([^";]+)"?/.exec(r.headers["content-disposition"] || "")?.[1] || `invoices.${fmt === "json" ? "json" : "csv"}`;
+      const url = URL.createObjectURL(r.data);
+      const a = document.createElement("a");
+      a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+      setSelected(new Set());
+      await load();
+    } catch (e) {
+      setError(await blobErrMsg(e));
+    } finally {
+      setExporting(false);
+    }
+  }
 
   // poll while anything is still being processed
   const hasActive = data.items.some((i) => ACTIVE_STATUSES.includes(i.status));
@@ -76,12 +111,29 @@ export default function InvoiceList() {
         ))}
       </div>
 
+      {canExport && (
+        <div className="export-bar">
+          <strong>Export</strong>
+          <select value={fmt} onChange={(e) => setFmt(e.target.value)}>
+            <option value="csv">CSV</option>
+            <option value="quickbooks">QuickBooks CSV</option>
+            <option value="json">JSON</option>
+          </select>
+          <label className="check"><input type="checkbox" checked={markExported} onChange={(e) => setMarkExported(e.target.checked)} /> Mark as exported</label>
+          <button className="btn btn-primary btn-sm" onClick={doExport} disabled={exporting || (selected.size === 0 && !counts.counts.approved)}>
+            {exporting ? "Exporting..." : selected.size ? `Export ${selected.size} selected` : "Export all approved"}
+          </button>
+          <span className="muted">Select approved/exported rows, or export every approved invoice.</span>
+        </div>
+      )}
+
       {error && <div className="alert alert-error">{error}</div>}
 
       <div className="table-wrap">
         <table className="table">
           <thead>
             <tr>
+              {canExport && <th><input type="checkbox" checked={allSelected} onChange={toggleAll} title="Select all approved on this page" /></th>}
               <th>Status</th><th>File</th><th>Vendor</th><th>Invoice #</th>
               <th className="num">Total</th><th>Issues</th><th>Uploaded by</th><th>Uploaded</th>
             </tr>
@@ -93,6 +145,11 @@ export default function InvoiceList() {
               const warns = (inv.validation_errors || []).filter((v) => v.severity === "warning").length;
               return (
                 <tr key={inv.id} onClick={() => navigate(`/invoices/${inv.id}`)}>
+                  {canExport && (
+                    <td onClick={(e) => e.stopPropagation()}>
+                      {exportable(inv) && <input type="checkbox" checked={selected.has(inv.id)} onChange={() => toggle(inv.id)} />}
+                    </td>
+                  )}
                   <td><StatusBadge status={inv.status} /></td>
                   <td className="ellipsis">{inv.original_filename}</td>
                   <td>{d.vendor_name || "-"}</td>
@@ -109,7 +166,7 @@ export default function InvoiceList() {
               );
             })}
             {!loading && data.items.length === 0 && (
-              <tr><td colSpan="8" className="empty">No invoices found.</td></tr>
+              <tr><td colSpan="9" className="empty">No invoices found.</td></tr>
             )}
           </tbody>
         </table>

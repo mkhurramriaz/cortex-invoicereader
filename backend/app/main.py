@@ -3,10 +3,12 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.requests import Request
 
 from . import database
 from .config import settings
-from .routers import auth, invoices, users
+from .routers import auth, export, invoices, users
 from .schemas import Role
 from .security import hash_password
 from .utils import utcnow
@@ -47,11 +49,19 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition", "X-Exported-Count"],
 )
 
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(invoices.router)
+app.include_router(export.router)
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(_request: Request, exc: Exception):
+    logging.exception("Unhandled error: %s", exc)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
 @app.get("/health", tags=["meta"])

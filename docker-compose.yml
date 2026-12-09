@@ -1,13 +1,39 @@
-# Day 2: just MongoDB. (Day 3 adds api + frontend services.)
+# Full stack: docker compose up -d --build
+#   frontend -> http://localhost:8080   api -> http://localhost:8000/docs
+# Uses backend/.env (MongoDB Atlas URI, Groq key, etc.). Nothing secret is baked into images.
+# Optional local MongoDB instead of Atlas:  docker compose --profile local-db up -d mongo
+#   (then set MONGO_URI=mongodb://mongo:27017 in backend/.env)
 services:
+  api:
+    build: ./backend
+    env_file: ./backend/.env
+    environment:
+      CORS_ORIGINS: http://localhost:8080,http://localhost:5173
+    ports:
+      - "8000:8000"
+    volumes:
+      - uploads_data:/app/uploads
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: http://localhost:8000
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+
   mongo:
     image: mongo:7
-    container_name: cortex-mongo
+    profiles: ["local-db"]
     ports:
       - "27017:27017"
     volumes:
       - mongo_data:/data/db
-    restart: unless-stopped
 
 volumes:
+  uploads_data:
   mongo_data:

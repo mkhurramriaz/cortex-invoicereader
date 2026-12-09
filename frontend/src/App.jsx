@@ -5,6 +5,7 @@ import InvoiceList from "./pages/InvoiceList";
 import InvoiceReview from "./pages/InvoiceReview";
 import Login from "./pages/Login";
 import Upload from "./pages/Upload";
+import Users from "./pages/Users";
 
 export default function App() {
   return (
@@ -25,6 +26,14 @@ export default function App() {
           element={
             <ProtectedRoute perm="upload">
               <Upload />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/users"
+          element={
+            <ProtectedRoute perm="manageUsers">
+              <Users />
             </ProtectedRoute>
           }
         />

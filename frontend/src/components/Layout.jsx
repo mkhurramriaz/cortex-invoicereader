@@ -8,6 +8,7 @@ export default function Layout() {
   const links = [
     { to: "/invoices", label: "Invoices", show: true },
     { to: "/upload", label: "Upload", show: can("upload") },
+    { to: "/users", label: "Users", show: can("manageUsers") },
   ].filter((l) => l.show);
 
   return (
