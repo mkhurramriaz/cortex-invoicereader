@@ -1,10 +1,11 @@
-"""Validation rules. Each issue: {field, code, severity: 'error'|'warning', message}."""
+"""Validation rules & deterministic duplicate detection."""
 import re
 from datetime import date, datetime, timedelta
 
 from bson import ObjectId
 
 from ..database import get_db
+from .vendors import normalize_vendor_name
 
 REQUIRED = {
     "vendor_name": "Vendor name",
@@ -32,7 +33,100 @@ def _tol(n_items: int = 1) -> float:
     return max(0.02, 0.01 * n_items)
 
 
-async def validate_invoice(fields: dict, confidences: dict | None, invoice_id: str | None = None) -> list[dict]:
+async def detect_duplicates(
+    fields: dict, invoice_id: str | None = None, vendor_id: str | None = None
+) -> list[dict]:
+    """Deterministic duplicate invoice detection across active/non-rejected invoices."""
+    vendor_raw = fields.get("vendor_name")
+    vendor_norm = normalize_vendor_name(vendor_raw)
+    if not vendor_norm and not vendor_id:
+        return []
+
+    number_raw = (fields.get("invoice_number") or "").strip()
+    number_norm = number_raw.lower()
+    total = fields.get("total")
+    currency = (fields.get("currency") or "").strip().upper() or None
+    inv_date = _parse_date(fields.get("invoice_date"))
+
+    q: dict = {"status": {"$nin": ["rejected", "failed"]}, "extracted_data": {"$ne": None}}
+    if invoice_id and ObjectId.is_valid(invoice_id):
+        q["_id"] = {"$ne": ObjectId(invoice_id)}
+
+    candidates = await get_db().invoices.find(
+        q,
+        {
+            "_id": 1,
+            "original_filename": 1,
+            "status": 1,
+            "vendor_id": 1,
+            "extracted_data.vendor_name": 1,
+            "extracted_data.invoice_number": 1,
+            "extracted_data.invoice_date": 1,
+            "extracted_data.total": 1,
+            "extracted_data.currency": 1,
+        },
+    ).to_list(1000)
+
+    matches: list[dict] = []
+    for cand in candidates:
+        ed = cand.get("extracted_data") or {}
+        cand_vendor_norm = normalize_vendor_name(ed.get("vendor_name"))
+        same_vendor = (vendor_id and cand.get("vendor_id") == vendor_id) or (
+            vendor_norm and cand_vendor_norm == vendor_norm
+        )
+        if not same_vendor:
+            continue
+
+        cand_num = (ed.get("invoice_number") or "").strip()
+        cand_total = ed.get("total")
+        cand_currency = (ed.get("currency") or "").strip().upper() or None
+        cand_date = _parse_date(ed.get("invoice_date"))
+
+        match_type = None
+        reason = None
+
+        # Rule 1: Same vendor + same invoice number => strong duplicate
+        if number_norm and cand_num.lower() == number_norm:
+            match_type = "strong"
+            reason = f"Same vendor and invoice number ({number_raw})"
+        # Rule 2: Same vendor + same amount + currency + similar invoice date (<= 3 days) => possible duplicate
+        elif (
+            total is not None
+            and cand_total is not None
+            and abs(float(total) - float(cand_total)) <= 0.01
+            and (not currency or not cand_currency or currency == cand_currency)
+            and inv_date is not None
+            and cand_date is not None
+            and abs((inv_date - cand_date).days) <= 3
+        ):
+            match_type = "possible"
+            reason = f"Same vendor, amount ({float(total):.2f}{(' ' + currency) if currency else ''}) and date near {ed.get('invoice_date')}"
+
+        if match_type:
+            matches.append(
+                {
+                    "invoice_id": str(cand["_id"]),
+                    "original_filename": cand.get("original_filename"),
+                    "vendor_name": ed.get("vendor_name"),
+                    "invoice_number": cand_num or None,
+                    "invoice_date": ed.get("invoice_date"),
+                    "total": cand_total,
+                    "currency": cand_currency,
+                    "status": cand.get("status"),
+                    "match_type": match_type,
+                    "reason": reason,
+                }
+            )
+    return matches
+
+
+async def validate_invoice(
+    fields: dict,
+    confidences: dict | None,
+    invoice_id: str | None = None,
+    vendor_id: str | None = None,
+    duplicate_matches: list[dict] | None = None,
+) -> list[dict]:
     issues: list[dict] = []
     confidences = confidences or {}
 
@@ -99,21 +193,27 @@ async def validate_invoice(fields: dict, confidences: dict | None, invoice_id: s
         if key in fields and fields[key] not in (None, "", []) and conf < LOW_CONFIDENCE:
             issues.append(_issue(key, "LOW_CONFIDENCE", "warning", f"Low extraction confidence ({conf:.0%}), please verify"))
 
-    # 6. duplicate detection (same vendor + invoice number)
-    vendor, number = fields.get("vendor_name"), fields.get("invoice_number")
-    if vendor and number:
-        q = {
-            "extracted_data.vendor_name": {"$regex": f"^{re.escape(vendor)}$", "$options": "i"},
-            "extracted_data.invoice_number": {"$regex": f"^{re.escape(number)}$", "$options": "i"},
-            "status": {"$nin": ["rejected", "failed"]},
-        }
-        if invoice_id:
-            q["_id"] = {"$ne": ObjectId(invoice_id)}
-        dup = await get_db().invoices.find_one(q, {"_id": 1})
-        if dup:
-            issues.append(
-                _issue("invoice_number", "DUPLICATE_INVOICE", "error",
-                       f"Possible duplicate: another invoice from this vendor has number {number} (id {dup['_id']})")
+    # 6. duplicate detection (deterministic: strong + possible)
+    matches = duplicate_matches if duplicate_matches is not None else await detect_duplicates(fields, invoice_id, vendor_id)
+    strong = [m for m in matches if m["match_type"] == "strong"]
+    possible = [m for m in matches if m["match_type"] == "possible"]
+    for m in strong:
+        issues.append(
+            _issue(
+                "invoice_number",
+                "DUPLICATE_INVOICE",
+                "error",
+                f"Strong duplicate: {m['reason']} (id {m['invoice_id']})",
             )
+        )
+    for m in possible:
+        issues.append(
+            _issue(
+                "total",
+                "POSSIBLE_DUPLICATE",
+                "warning",
+                f"Possible duplicate: {m['reason']} (id {m['invoice_id']})",
+            )
+        )
 
     return issues

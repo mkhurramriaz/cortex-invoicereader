@@ -8,9 +8,10 @@ from starlette.requests import Request
 
 from . import database
 from .config import settings
-from .routers import auth, export, invoices, users
+from .routers import analytics, audit, auth, export, invoices, settings as settings_router, users, vendors
 from .schemas import Role
 from .security import hash_password
+from .services.vendors import backfill_vendors
 from .utils import utcnow
 
 logging.basicConfig(level=logging.INFO)
@@ -37,6 +38,7 @@ async def seed_admin() -> None:
 async def lifespan(_app: FastAPI):
     await database.connect()
     await seed_admin()
+    await backfill_vendors()
     yield
     await database.disconnect()
 
@@ -56,6 +58,10 @@ app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(invoices.router)
 app.include_router(export.router)
+app.include_router(vendors.router)
+app.include_router(audit.router)
+app.include_router(settings_router.router)
+app.include_router(analytics.router)
 
 
 @app.exception_handler(Exception)

@@ -6,11 +6,12 @@ from pymongo import ReturnDocument
 
 from ..database import get_db
 from ..deps import get_current_user, require_role
-from ..schemas import ApproveBody, InvoiceFields, InvoiceStatus, RejectBody, Role
+from ..schemas import ApproveBody, DuplicateReviewBody, InvoiceFields, InvoiceStatus, RejectBody, Role
 from ..services import audit
 from ..services.pipeline import process_invoice
 from ..services.storage import save_upload
-from ..services.validation import validate_invoice
+from ..services.validation import detect_duplicates, validate_invoice
+from ..services.vendors import sync_vendor_from_invoice
 from ..services.workflow import EDITABLE, assert_transition
 from ..utils import oid, serialize, utcnow
 
@@ -103,6 +104,7 @@ async def upload_invoices(
 @router.get("")
 async def list_invoices(
     status: InvoiceStatus | None = None,
+    duplicate_only: bool = False,
     search: str | None = Query(None, description="Match filename, invoice number or vendor"),
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
@@ -111,6 +113,8 @@ async def list_invoices(
     query = scope_filter(user)
     if status:
         query["status"] = status.value
+    if duplicate_only:
+        query["duplicate_status"] = {"$in": ["suspected", "confirmed_duplicate"]}
     if search:
         rx = {"$regex": search, "$options": "i"}
         query["$or"] = [
@@ -189,18 +193,36 @@ async def update_invoice(
         return serialize(inv)
 
     confidences = {**(inv.get("confidences") or {}), **{k: 1.0 for k in diff}}
-    issues = await validate_invoice(new, confidences, invoice_id)
+    vendor_id = await sync_vendor_from_invoice(new, invoice_id)
+    dup_matches = await detect_duplicates(new, invoice_id, vendor_id=vendor_id)
+    issues = await validate_invoice(new, confidences, invoice_id, vendor_id=vendor_id, duplicate_matches=dup_matches)
+    dup_status = "suspected" if dup_matches else "none"
+    if inv.get("duplicate_status") == "dismissed" and dup_matches:
+        # Preserve dismissal only if vendor/number/total didn't change
+        if not any(k in diff for k in ("vendor_name", "invoice_number", "total", "invoice_date")):
+            dup_status = "dismissed"
     set_fields = {
         "extracted_data": new,
+        "vendor_id": vendor_id,
         "confidences": confidences,
         "validation_errors": issues,
+        "duplicate_matches": dup_matches,
+        "duplicate_status": dup_status,
         "edited_fields": sorted(set(inv.get("edited_fields") or []) | set(diff)),
     }
     if inv["status"] == "failed":
         assert_transition("failed", "needs_review")
         set_fields.update(status="needs_review", error=None)
     updated = await _apply(inv, set_fields)
-    await audit.log(str(user["_id"]), "invoice_edited", invoice_id, diff)
+    await audit.log(str(user["_id"]), "invoice_edited", invoice_id, diff, user_email=user["email"])
+    if dup_matches and dup_status == "suspected":
+        await audit.log(
+            str(user["_id"]),
+            "duplicate_detected",
+            invoice_id,
+            {"match_count": len(dup_matches), "matches": [m["invoice_id"] for m in dup_matches]},
+            user_email=user["email"],
+        )
     return serialize(updated)
 
 
@@ -212,24 +234,76 @@ async def approve_invoice(
     assert_transition(inv["status"], "approved")
     force = bool(body and body.force)
 
-    issues = await validate_invoice(inv.get("extracted_data") or blank_fields(), inv.get("confidences"), invoice_id)
+    fields = inv.get("extracted_data") or blank_fields()
+    vendor_id = inv.get("vendor_id") or await sync_vendor_from_invoice(fields, invoice_id)
+    dup_matches = await detect_duplicates(fields, invoice_id, vendor_id=vendor_id)
+    issues = await validate_invoice(fields, inv.get("confidences"), invoice_id, vendor_id=vendor_id, duplicate_matches=dup_matches)
     errors = [i for i in issues if i["severity"] == "error"]
-    if errors and not force:
-        await _apply(inv, {"validation_errors": issues})
-        raise HTTPException(409, {"message": f"{len(errors)} validation error(s) must be fixed or overridden", "errors": errors})
+    unresolved_dups = [] if inv.get("duplicate_status") == "dismissed" else dup_matches
+    if (errors or unresolved_dups) and not force:
+        dup_status = inv.get("duplicate_status") or ("suspected" if dup_matches else "none")
+        if dup_matches and dup_status == "none":
+            dup_status = "suspected"
+        await _apply(inv, {"validation_errors": issues, "duplicate_matches": dup_matches, "duplicate_status": dup_status})
+        parts = []
+        if errors:
+            parts.append(f"{len(errors)} validation error(s)")
+        if unresolved_dups:
+            parts.append(f"{len(unresolved_dups)} suspected duplicate(s)")
+        raise HTTPException(
+            409,
+            {
+                "message": f"{' and '.join(parts)} must be resolved or confirmed before approval",
+                "errors": errors,
+                "duplicates": unresolved_dups,
+            },
+        )
 
     updated = await _apply(
         inv,
         {
             "status": "approved",
+            "vendor_id": vendor_id,
             "validation_errors": issues,
+            "duplicate_matches": dup_matches,
             "reviewed_by": str(user["_id"]),
             "reviewed_by_email": user["email"],
             "reviewed_at": utcnow(),
             "reject_reason": None,
         },
     )
-    await audit.log(str(user["_id"]), "invoice_approved", invoice_id, {"forced": force, "open_errors": len(errors)})
+    await audit.log(
+        str(user["_id"]),
+        "invoice_approved",
+        invoice_id,
+        {"forced": force, "open_errors": len(errors), "duplicate_matches": len(unresolved_dups)},
+        user_email=user["email"],
+    )
+    return serialize(updated)
+
+
+@router.post("/{invoice_id}/duplicate-review")
+async def review_duplicate(
+    invoice_id: str, body: DuplicateReviewBody, user: dict = Depends(require_role(Role.reviewer))
+):
+    inv = await _get_visible(invoice_id, user)
+    updated = await _apply(
+        inv,
+        {
+            "duplicate_status": body.decision,
+            "duplicate_reviewed_by": str(user["_id"]),
+            "duplicate_reviewed_by_email": user["email"],
+            "duplicate_reviewed_at": utcnow(),
+            "duplicate_review_note": body.note.strip() or None,
+        },
+    )
+    await audit.log(
+        str(user["_id"]),
+        "duplicate_reviewed",
+        invoice_id,
+        {"decision": body.decision, "note": body.note.strip() or None},
+        user_email=user["email"],
+    )
     return serialize(updated)
 
 

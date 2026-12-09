@@ -18,8 +18,12 @@ async def connect() -> None:
     await db.invoices.create_index("status")
     await db.invoices.create_index("uploaded_by")
     await db.invoices.create_index("file_hash")
+    await db.invoices.create_index("vendor_id")
     await db.invoices.create_index([("created_at", -1)])
     await db.audit_logs.create_index([("invoice_id", 1), ("timestamp", -1)])
+    await db.audit_logs.create_index([("timestamp", -1)])
+    await db.audit_logs.create_index("action")
+    await db.vendors.create_index("normalized_name", unique=True)
 
 
 async def disconnect() -> None:

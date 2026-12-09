@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import api, { errMsg, blobErrMsg } from "../api";
 import { useAuth } from "../auth";
 import StatusBadge from "../components/StatusBadge";
+import { useToast } from "../components/UI";
 import { ACTIVE_STATUSES, fmtDateTime, fmtMoney } from "../utils";
 
 const TABS = [
@@ -18,7 +19,10 @@ const PAGE = 15;
 
 export default function InvoiceList() {
   const navigate = useNavigate();
-  const [status, setStatus] = useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const toast = useToast();
+  const [status, setStatus] = useState(searchParams.get("status") || "");
+  const [dupOnly, setDupOnly] = useState(searchParams.get("duplicate_only") === "true");
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(0);
@@ -26,6 +30,12 @@ export default function InvoiceList() {
   const [counts, setCounts] = useState({ counts: {}, total: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    setStatus(searchParams.get("status") || "");
+    setDupOnly(searchParams.get("duplicate_only") === "true");
+    setPage(0);
+  }, [searchParams]);
 
   // ---- export (reviewer/admin) ----
   const { can } = useAuth();
@@ -50,6 +60,7 @@ export default function InvoiceList() {
     try {
       const params = { skip: page * PAGE, limit: PAGE };
       if (status) params.status = status;
+      if (dupOnly) params.duplicate_only = true;
       if (q) params.search = q;
       const [list, stats] = await Promise.all([api.get("/invoices", { params }), api.get("/invoices/stats")]);
       setData(list.data);
@@ -60,7 +71,7 @@ export default function InvoiceList() {
     } finally {
       setLoading(false);
     }
-  }, [status, q, page]);
+  }, [status, dupOnly, q, page]);
 
   useEffect(() => { setLoading(true); setSelected(new Set()); load(); }, [load]);
 
@@ -77,6 +88,7 @@ export default function InvoiceList() {
       a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
       URL.revokeObjectURL(url);
       setSelected(new Set());
+      toast("Export downloaded", "ok");
       await load();
     } catch (e) {
       setError(await blobErrMsg(e));
@@ -100,12 +112,36 @@ export default function InvoiceList() {
     <div className="card">
       <div className="card-head">
         <h2>Invoices</h2>
-        <input className="search" placeholder="Search file, vendor, invoice no..." value={search} onChange={(e) => setSearch(e.target.value)} />
+        <div className="filter-bar">
+          <label className="check" style={{ fontSize: 13 }}>
+            <input
+              type="checkbox"
+              checked={dupOnly}
+              onChange={(e) => {
+                const next = new URLSearchParams(searchParams);
+                if (e.target.checked) next.set("duplicate_only", "true");
+                else next.delete("duplicate_only");
+                setSearchParams(next);
+              }}
+            />
+            Suspected duplicates
+          </label>
+          <input className="search" placeholder="Search file, vendor, invoice no..." value={search} onChange={(e) => setSearch(e.target.value)} />
+        </div>
       </div>
 
       <div className="tabs">
         {TABS.map(([key, label]) => (
-          <button key={key} className={`tab ${status === key ? "active" : ""}`} onClick={() => { setStatus(key); setPage(0); }}>
+          <button
+            key={key}
+            className={`tab ${status === key ? "active" : ""}`}
+            onClick={() => {
+              const next = new URLSearchParams(searchParams);
+              if (key) next.set("status", key);
+              else next.delete("status");
+              setSearchParams(next);
+            }}
+          >
             {label} <span className="count">{count(key)}</span>
           </button>
         ))}
@@ -156,9 +192,11 @@ export default function InvoiceList() {
                   <td>{d.invoice_number || "-"}</td>
                   <td className="num">{fmtMoney(d.total, d.currency)}</td>
                   <td>
+                    {inv.duplicate_status === "confirmed_duplicate" && <span className="pill pill-err">Duplicate</span>}
+                    {inv.duplicate_status === "suspected" && <span className="pill pill-warn">Possible dup</span>}
                     {errs > 0 && <span className="pill pill-err">{errs} error{errs > 1 ? "s" : ""}</span>}
                     {warns > 0 && <span className="pill pill-warn">{warns} warn</span>}
-                    {errs === 0 && warns === 0 && inv.extracted_data && <span className="muted">-</span>}
+                    {errs === 0 && warns === 0 && !["suspected", "confirmed_duplicate"].includes(inv.duplicate_status) && inv.extracted_data && <span className="muted">-</span>}
                   </td>
                   <td>{inv.uploaded_by_email}</td>
                   <td>{fmtDateTime(inv.created_at)}</td>

@@ -23,6 +23,10 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
     user = await get_db().users.find_one({"_id": oid(payload["sub"])})
     if not user or not user.get("is_active", False):
         raise cred_exc
+    if user.get("status", "active") != "active":
+        raise cred_exc
+    if payload.get("tv", 0) != user.get("token_version", 0):
+        raise cred_exc
     return user
 
 

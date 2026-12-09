@@ -28,4 +28,7 @@ def serialize(obj):
 def user_out(doc: dict) -> dict:
     out = serialize(doc)
     out.pop("hashed_password", None)
+    out.pop("token_version", None)
+    if not out.get("status"):
+        out["status"] = "active" if out.get("is_active", False) else "disabled"
     return out

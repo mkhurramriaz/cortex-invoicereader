@@ -4,6 +4,7 @@ import api, { errMsg } from "../api";
 import { useAuth } from "../auth";
 import FileViewer from "../components/FileViewer";
 import StatusBadge from "../components/StatusBadge";
+import { ConfirmDialog, Icons, useToast } from "../components/UI";
 import { ACTIVE_STATUSES, fmtDateTime, fmtMoney } from "../utils";
 
 const FIELDS = [
@@ -55,6 +56,8 @@ export default function InvoiceReview() {
   const { id } = useParams();
   const { can } = useAuth();
   const canReview = can("review");
+  const canVendors = can("vendors");
+  const toast = useToast();
 
   const [inv, setInv] = useState(null);
   const [form, setForm] = useState(null);
@@ -64,6 +67,7 @@ export default function InvoiceReview() {
   const [busy, setBusy] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
+  const [forceApproveModal, setForceApproveModal] = useState(null);
   const baseline = useRef("");
 
   const dirty = useMemo(() => form && JSON.stringify(form) !== baseline.current, [form]);
@@ -132,7 +136,10 @@ export default function InvoiceReview() {
     setBusy(true); setError(""); setNotice("");
     try {
       await fn();
-      if (okMsg) setNotice(okMsg);
+      if (okMsg) {
+        setNotice(okMsg);
+        toast(okMsg, "ok");
+      }
       await loadAudit();
     } catch (e) {
       if (e.message !== "cancelled") setError(errMsg(e));
@@ -156,15 +163,27 @@ export default function InvoiceReview() {
         apply(r.data);
       } catch (e) {
         const detail = e.response?.data?.detail;
-        if (e.response?.status === 409 && detail?.errors) {
+        if (e.response?.status === 409 && (detail?.errors || detail?.duplicates)) {
           await load(false);
-          const ok = window.confirm(`${detail.errors.length} validation error(s) remain:\n\n- ${detail.errors.map((x) => x.message).join("\n- ")}\n\nApprove anyway?`);
-          if (!ok) throw new Error("cancelled");
-          const r = await api.post(`/invoices/${id}/approve`, { force: true });
-          apply(r.data);
+          setForceApproveModal(detail);
+          throw new Error("cancelled");
         } else throw e;
       }
     }, "Invoice approved");
+
+  const confirmForceApprove = () => {
+    setForceApproveModal(null);
+    run(async () => {
+      const r = await api.post(`/invoices/${id}/approve`, { force: true });
+      apply(r.data);
+    }, "Invoice approved (override recorded)");
+  };
+
+  const reviewDuplicate = (decision) =>
+    run(async () => {
+      const r = await api.post(`/invoices/${id}/duplicate-review`, { decision, note: "" });
+      apply(r.data, false);
+    }, decision === "dismissed" ? "Duplicate warning dismissed" : "Confirmed as duplicate");
 
   const reject = () =>
     run(async () => {
@@ -192,6 +211,9 @@ export default function InvoiceReview() {
             Uploaded by {inv.uploaded_by_email} on {fmtDateTime(inv.created_at)}
             {inv.extractor && <> &middot; extracted with {inv.extractor}</>}
             {inv.reviewed_by_email && <> &middot; reviewed by {inv.reviewed_by_email}</>}
+            {inv.vendor_id && canVendors && (
+              <> &middot; <Link to={`/vendors/${inv.vendor_id}`}>View vendor profile</Link></>
+            )}
           </div>
         </div>
         {canReview && (
@@ -211,6 +233,55 @@ export default function InvoiceReview() {
       )}
       {placeholderMode && <div className="alert alert-info">Extraction in progress... this page will update automatically.</div>}
       {!canReview && <div className="alert alert-info">Read-only view. Your role cannot edit or approve invoices.</div>}
+
+      {(inv.duplicate_matches || []).length > 0 && (
+        <div className={`card dup-panel ${inv.duplicate_status === "dismissed" ? "dup-dismissed" : ""}`}>
+          <div className="card-head">
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Icons.Warning />
+              <strong>
+                {inv.duplicate_status === "dismissed"
+                  ? "Duplicate warning dismissed"
+                  : inv.duplicate_status === "confirmed_duplicate"
+                    ? "Confirmed duplicate invoice"
+                    : "Potential duplicate invoice detected"}
+              </strong>
+              <span className="count">{inv.duplicate_matches.length}</span>
+            </div>
+            {canReview && (
+              <div style={{ display: "flex", gap: 8 }}>
+                {inv.duplicate_status !== "dismissed" && (
+                  <button className="btn btn-sm" disabled={busy} onClick={() => reviewDuplicate("dismissed")}>
+                    Dismiss (Not a duplicate)
+                  </button>
+                )}
+                {inv.duplicate_status !== "confirmed_duplicate" && (
+                  <button className="btn btn-sm btn-danger" disabled={busy} onClick={() => reviewDuplicate("confirmed_duplicate")}>
+                    Confirm duplicate
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="dup-list">
+            {inv.duplicate_matches.map((m) => (
+              <div key={m.invoice_id} className="dup-item">
+                <div>
+                  <span className={`pill ${m.match_type === "strong" ? "pill-err" : "pill-warn"}`}>
+                    {m.match_type === "strong" ? "Strong match" : "Possible match"}
+                  </span>
+                  <b>{m.vendor_name || "Vendor"}</b> &middot; #{m.invoice_number || "-"} &middot; {m.invoice_date || "-"} &middot; {fmtMoney(m.total, m.currency)}
+                  <div className="muted" style={{ fontSize: 12 }}>{m.reason}</div>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <StatusBadge status={m.status} />
+                  <Link className="btn btn-sm" to={`/invoices/${m.invoice_id}`}>Inspect</Link>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="review-grid">
         <div className="card viewer-card"><FileViewer invoiceId={id} contentType={inv.content_type} /></div>
@@ -321,6 +392,26 @@ export default function InvoiceReview() {
           </tbody>
         </table>
       </div>
+      <ConfirmDialog
+        open={!!forceApproveModal}
+        title="Warnings remain before approval"
+        message={forceApproveModal?.message}
+        confirmLabel="Approve anyway"
+        danger
+        busy={busy}
+        onCancel={() => setForceApproveModal(null)}
+        onConfirm={confirmForceApprove}
+        details={
+          <ul style={{ margin: 0, paddingLeft: 18 }}>
+            {(forceApproveModal?.errors || []).map((x, idx) => (
+              <li key={`e-${idx}`}>{x.message}</li>
+            ))}
+            {(forceApproveModal?.duplicates || []).map((d, idx) => (
+              <li key={`d-${idx}`}>Duplicate ({d.match_type}): {d.reason}</li>
+            ))}
+          </ul>
+        }
+      />
     </div>
   );
 }
@@ -330,9 +421,11 @@ function summarize(a) {
   if (a.action === "invoice_edited")
     return Object.entries(c).map(([k, v]) => `${k}: ${short(v.from)} -> ${short(v.to)}`).join("; ");
   if (a.action === "invoice_rejected") return c.reason || "";
-  if (a.action === "invoice_approved") return c.forced ? `forced (${c.open_errors} open error(s))` : "";
+  if (a.action === "invoice_approved") return c.forced ? `forced (${c.open_errors || 0} error(s), ${c.duplicate_matches || 0} dup(s))` : "";
   if (a.action === "invoice_uploaded") return c.filename || "";
   if (a.action === "extraction_failed") return c.error || "";
+  if (a.action === "duplicate_detected") return `${c.match_count || 0} matching invoice(s)`;
+  if (a.action === "duplicate_reviewed") return `${c.decision || ""}${c.note ? `: ${c.note}` : ""}`;
   return "";
 }
 const short = (v) => {
