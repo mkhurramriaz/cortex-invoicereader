@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import api, { errMsg, blobErrMsg } from "../api";
 import { useAuth } from "../auth";
 import StatusBadge from "../components/StatusBadge";
-import { useToast } from "../components/UI";
+import { Icons, useToast } from "../components/UI";
 import { ACTIVE_STATUSES, fmtDateTime, fmtMoney } from "../utils";
 
 const TABS = [
@@ -126,7 +126,10 @@ export default function InvoiceList() {
             />
             Suspected duplicates
           </label>
-          <input className="search" placeholder="Search file, vendor, invoice no..." value={search} onChange={(e) => setSearch(e.target.value)} />
+          <div className="search-wrap">
+            <span className="search-icon"><Icons.Search /></span>
+            <input className="search" placeholder="Search file, vendor, invoice no" value={search} onChange={(e) => setSearch(e.target.value)} />
+          </div>
         </div>
       </div>
 
@@ -203,8 +206,16 @@ export default function InvoiceList() {
                 </tr>
               );
             })}
+            {loading && data.items.length === 0 &&
+              Array.from({ length: 6 }).map((_, i) => (
+                <tr key={`sk-${i}`} className="static">
+                  <td colSpan={canExport ? 9 : 8}>
+                    <div className="skeleton skeleton-row" />
+                  </td>
+                </tr>
+              ))}
             {!loading && data.items.length === 0 && (
-              <tr><td colSpan="9" className="empty">No invoices found.</td></tr>
+              <tr><td colSpan={canExport ? 9 : 8} className="empty">No invoices found.</td></tr>
             )}
           </tbody>
         </table>

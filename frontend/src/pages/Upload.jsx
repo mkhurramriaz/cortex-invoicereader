@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import api, { errMsg } from "../api";
+import { Icons } from "../components/UI";
 
 const ACCEPT = ".pdf,.png,.jpg,.jpeg";
 
@@ -46,8 +47,9 @@ export default function Upload() {
         onDragLeave={() => setDrag(false)}
         onDrop={(e) => { e.preventDefault(); setDrag(false); addFiles(e.dataTransfer.files); }}
       >
-        <div className="dz-title">Drag and drop files here</div>
-        <div className="muted">or click to browse</div>
+        <div className="dz-icon"><Icons.Upload /></div>
+        <div className="dz-title">Drag and drop invoices here</div>
+        <div className="muted">or click to browse files</div>
         <input ref={inputRef} type="file" multiple accept={ACCEPT} hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
       </div>
 
@@ -56,9 +58,9 @@ export default function Upload() {
           <ul className="filelist">
             {files.map((f, i) => (
               <li key={i}>
-                <span>{f.name}</span>
-                <span className="muted">{(f.size / 1024).toFixed(0)} KB</span>
-                <button className="link" onClick={() => setFiles(files.filter((_, j) => j !== i))}>remove</button>
+                <span className="file-item-name"><Icons.FileText /><span>{f.name}</span></span>
+                <span className="muted mono">{(f.size / 1024).toFixed(0)} KB</span>
+                <button className="link" onClick={() => setFiles(files.filter((_, j) => j !== i))}>Remove</button>
               </li>
             ))}
           </ul>

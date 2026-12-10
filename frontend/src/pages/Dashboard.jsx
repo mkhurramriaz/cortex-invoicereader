@@ -3,20 +3,21 @@ import { Link, useNavigate } from "react-router-dom";
 import api, { errMsg } from "../api";
 import { useAuth } from "../auth";
 import StatusBadge from "../components/StatusBadge";
+import { Icons } from "../components/UI";
 import { fmtDateTime, fmtMoney, STATUS_LABELS } from "../utils";
 
 const STATUS_COLORS = {
-  needs_review: "#d98a00",
-  approved: "#1f9d55",
-  exported: "#5b3bb3",
-  rejected: "#d63b3b",
-  failed: "#b32626",
-  processing: "#3b5bdb",
-  uploaded: "#6b7686",
+  needs_review: "#b45309",
+  approved: "#15803d",
+  exported: "#475569",
+  rejected: "#b91c1c",
+  failed: "#991b1b",
+  processing: "#4f46e5",
+  uploaded: "#64748b",
 };
 
-function BarChart({ data, valueKey, labelKey = "month", color = "#3b5bdb", formatVal = (v) => v }) {
-  if (!data || data.length === 0) return <div className="chart-empty">No data in selected date range.</div>;
+function BarChart({ data, valueKey, labelKey = "month", color = "#4f46e5", formatVal = (v) => v }) {
+  if (!data || data.length === 0) return <div className="chart-empty">No data in selected date range</div>;
   const max = Math.max(1, ...data.map((d) => Number(d[valueKey]) || 0));
   return (
     <div className="bar-chart">
@@ -82,14 +83,24 @@ export default function Dashboard() {
   };
 
   const s = data?.summary || {};
-  const cards = [
-    { label: "Total Invoices", value: s.total_invoices ?? 0, to: "/invoices", accent: "neutral" },
-    { label: "Total Amount", value: fmtMoney(s.total_amount ?? 0, "USD"), to: "/invoices", accent: "primary" },
-    { label: "Pending Review", value: s.pending_invoices ?? 0, sub: `${s.needs_review_invoices ?? 0} awaiting review`, to: "/invoices?status=needs_review", accent: "warn" },
-    { label: "Approved", value: s.approved_invoices ?? 0, to: "/invoices?status=approved", accent: "ok" },
-    { label: "Rejected", value: s.rejected_invoices ?? 0, to: "/invoices?status=rejected", accent: "err" },
-    { label: "Exported", value: s.exported_invoices ?? 0, to: "/invoices?status=exported", accent: "purple" },
-    { label: "Total Vendors", value: s.total_vendors ?? 0, to: can("vendors") ? "/vendors" : "/invoices", accent: "neutral" },
+  const primaryCards = [
+    { label: "Total invoices", value: s.total_invoices ?? 0, to: "/invoices", tone: "navy", icon: <Icons.Invoices /> },
+    { label: "Total amount", value: fmtMoney(s.total_amount ?? 0, "USD"), to: "/invoices", tone: "indigo", icon: <Icons.Dollar /> },
+    {
+      label: "Pending review",
+      value: s.pending_invoices ?? 0,
+      sub: `${s.needs_review_invoices ?? 0} awaiting review`,
+      to: "/invoices?status=needs_review",
+      tone: "warn",
+      icon: <Icons.Clock />,
+    },
+    { label: "Approved", value: s.approved_invoices ?? 0, to: "/invoices?status=approved", tone: "ok", icon: <Icons.CheckCircle /> },
+  ];
+
+  const secondaryCards = [
+    { label: "Rejected", value: s.rejected_invoices ?? 0, to: "/invoices?status=rejected", tone: "err", icon: <Icons.XCircle /> },
+    { label: "Exported", value: s.exported_invoices ?? 0, to: "/invoices?status=exported", tone: "slate", icon: <Icons.Send /> },
+    { label: "Total vendors", value: s.total_vendors ?? 0, to: can("vendors") ? "/vendors" : "/invoices", tone: "navy", icon: <Icons.Vendors /> },
   ];
 
   const statusDist = data?.status_distribution || [];
@@ -101,8 +112,8 @@ export default function Dashboard() {
     <div className="page-stack">
       <div className="page-head">
         <div>
-          <h2>Analytics Dashboard</h2>
-          <p className="muted" style={{ margin: 0 }}>Real-time invoice throughput, spending, and review status.</p>
+          <h2>Dashboard</h2>
+          <p className="muted" style={{ margin: 0 }}>Invoice throughput, spending, and review status</p>
         </div>
         <div className="filter-bar">
           <label className="inline-field">
@@ -124,19 +135,40 @@ export default function Dashboard() {
       {error && <div className="alert alert-error">{error}</div>}
 
       {loading && !data ? (
-        <div className="kpi-grid">
-          {Array.from({ length: 7 }).map((_, i) => (
-            <div key={i} className="card kpi-card skeleton" style={{ height: 92 }} />
-          ))}
-        </div>
+        <>
+          <div className="kpi-grid">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="card kpi-card skeleton" style={{ height: 108 }} />
+            ))}
+          </div>
+          <div className="charts-grid">
+            <div className="card skeleton" style={{ height: 260 }} />
+            <div className="card skeleton" style={{ height: 260 }} />
+          </div>
+        </>
       ) : (
         <>
           <div className="kpi-grid">
-            {cards.map((c) => (
-              <button key={c.label} className={`card kpi-card kpi-${c.accent}`} onClick={() => navigate(c.to)}>
-                <div className="kpi-label">{c.label}</div>
+            {primaryCards.map((c) => (
+              <button key={c.label} className={`card kpi-card kpi-${c.tone}`} onClick={() => navigate(c.to)}>
+                <div className="kpi-head">
+                  <span className="kpi-label">{c.label}</span>
+                  <span className={`kpi-icon kpi-icon-${c.tone}`}>{c.icon}</span>
+                </div>
                 <div className="kpi-val">{c.value}</div>
                 {c.sub && <div className="kpi-sub">{c.sub}</div>}
+              </button>
+            ))}
+          </div>
+
+          <div className="kpi-grid kpi-grid-secondary">
+            {secondaryCards.map((c) => (
+              <button key={c.label} className={`card kpi-card kpi-compact kpi-${c.tone}`} onClick={() => navigate(c.to)}>
+                <div className="kpi-head">
+                  <span className="kpi-label">{c.label}</span>
+                  <span className={`kpi-icon kpi-icon-sm kpi-icon-${c.tone}`}>{c.icon}</span>
+                </div>
+                <div className="kpi-val">{c.value}</div>
               </button>
             ))}
           </div>
@@ -144,31 +176,31 @@ export default function Dashboard() {
           <div className="charts-grid">
             <div className="card">
               <div className="card-head">
-                <h3 style={{ margin: 0 }}>Monthly Invoice Volume</h3>
-                <span className="muted" style={{ fontSize: 12 }}>Invoices / month</span>
+                <h3 style={{ margin: 0 }}>Monthly invoice volume</h3>
+                <span className="muted chart-meta">Invoices / month</span>
               </div>
-              <BarChart data={data?.monthly_volume} valueKey="count" color="#3b5bdb" />
+              <BarChart data={data?.monthly_volume} valueKey="count" color="#172554" />
             </div>
 
             <div className="card">
               <div className="card-head">
-                <h3 style={{ margin: 0 }}>Monthly Spending</h3>
-                <span className="muted" style={{ fontSize: 12 }}>Excluding rejected/failed</span>
+                <h3 style={{ margin: 0 }}>Monthly spending</h3>
+                <span className="muted chart-meta">Excluding rejected/failed</span>
               </div>
               <BarChart
                 data={data?.monthly_spending}
                 valueKey="amount"
-                color="#1f9d55"
+                color="#4f46e5"
                 formatVal={(v) => (v >= 1000 ? `$${(v / 1000).toFixed(1)}k` : `$${v.toFixed(0)}`)}
               />
             </div>
 
             <div className="card">
               <div className="card-head">
-                <h3 style={{ margin: 0 }}>Invoice Status Distribution</h3>
+                <h3 style={{ margin: 0 }}>Status distribution</h3>
               </div>
               {statusDist.length === 0 ? (
-                <div className="chart-empty">No invoices yet.</div>
+                <div className="chart-empty">No invoices yet</div>
               ) : (
                 <div className="dist-box">
                   <div className="dist-bar">
@@ -202,11 +234,11 @@ export default function Dashboard() {
 
             <div className="card">
               <div className="card-head">
-                <h3 style={{ margin: 0 }}>Top Vendors by Spending</h3>
+                <h3 style={{ margin: 0 }}>Top vendors by spending</h3>
                 {can("vendors") && <Link to="/vendors" style={{ fontSize: 13 }}>All vendors &rarr;</Link>}
               </div>
               {topVendors.length === 0 ? (
-                <div className="chart-empty">No vendor spending recorded yet.</div>
+                <div className="chart-empty">No vendor spending recorded yet</div>
               ) : (
                 <div className="hbar-list">
                   {topVendors.map((v) => (
@@ -234,7 +266,7 @@ export default function Dashboard() {
           <div className="charts-grid">
             <div className="card">
               <div className="card-head">
-                <h3 style={{ margin: 0 }}>Pending Review Queue</h3>
+                <h3 style={{ margin: 0 }}>Pending review queue</h3>
                 <Link to="/invoices?status=needs_review" style={{ fontSize: 13 }}>View all &rarr;</Link>
               </div>
               <div className="table-wrap" style={{ marginTop: 10 }}>
@@ -261,7 +293,7 @@ export default function Dashboard() {
 
             <div className="card">
               <div className="card-head">
-                <h3 style={{ margin: 0 }}>Recent Invoice Activity</h3>
+                <h3 style={{ margin: 0 }}>Recent invoice activity</h3>
                 <Link to="/invoices" style={{ fontSize: 13 }}>All invoices &rarr;</Link>
               </div>
               <div className="table-wrap" style={{ marginTop: 10 }}>
